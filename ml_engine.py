@@ -13,6 +13,56 @@ from scraper_features import clean_text, count_critical_keywords
 FEATURE_COLS = ["review_length", "exclamation_count", "thumbs_up", "critical_keywords", "publish_hour"]
 
 
+def _get_gemini_api_key(provided_key=None):
+    """جلب مفتاح Gemini API من المعامل الممرر أو متغيرات البيئة أو Streamlit Secrets"""
+    if provided_key and str(provided_key).strip():
+        return str(provided_key).strip()
+    env_key = os.environ.get("GEMINI_API_KEY")
+    if env_key and str(env_key).strip():
+        return str(env_key).strip()
+    try:
+        secret_key = st.secrets.get("GEMINI_API_KEY")
+        if secret_key and str(secret_key).strip():
+            return str(secret_key).strip()
+    except Exception:
+        pass
+    return None
+
+
+def _call_gemini_with_fallback(api_key, prompt):
+    """استدعاء Gemini مع اكتشاف النماذج المتاحة تلقائياً وإعادة المحاولة"""
+    from google import genai
+    client = genai.Client(api_key=api_key)
+
+    candidate_models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    try:
+        for m in client.models.list():
+            if "gemini" in m.name and "generateContent" in (m.supported_actions or []):
+                clean_name = m.name.replace("models/", "")
+                if clean_name not in candidate_models:
+                    candidate_models.insert(0, clean_name)
+    except Exception:
+        pass
+
+    last_error = "لم يتم العثور على استجابة من النموذج"
+    for model_name in candidate_models[:5]:
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                if response and response.text:
+                    return response.text, None
+            except Exception as e:
+                last_error = str(e)
+                if "404" in last_error or "API_KEY_INVALID" in last_error:
+                    break
+                time.sleep(1.5)
+
+    return None, last_error
+
+
 def train_and_evaluate_models(df):
     """تدريب ومقارنة نموذجي Random Forest و Logistic Regression وحفظ الأفضل"""
     X = df[FEATURE_COLS]
@@ -89,43 +139,18 @@ def predict_single_review(model, review_text, thumbs_up, publish_hour):
 
 def generate_ai_action_plan(app_name, review_text, prob, extracted_feats):
     """توليد خطة استجابة فورية بواسطة Gemini AI مع خطة طوارئ محلية ذكية"""
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        try:
-            api_key = st.secrets.get("GEMINI_API_KEY")
-        except Exception:
-            api_key = None
+    api_key = _get_gemini_api_key()
 
     if api_key:
         try:
-            from google import genai
-            client = genai.Client(api_key=api_key)
             prompt = (
                 f"أنت مهندس موثوقية أنظمة (SRE) ومدير منتج لتطبيق '{app_name}'. "
                 f"وردت مراجعة مستخدم: '{review_text}' بنسبة خطورة عطل حرج تبلغ {prob:.1%}. "
                 f"اكتب 3 خطوات تقنية عاجلة ومختصرة باللغة العربية لاحتواء المشكلة."
             )
-
-            available_models = ["gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
-            try:
-                for m in client.models.list():
-                    if "gemini" in m.name and "generateContent" in (m.supported_actions or []):
-                        clean_name = m.name.replace("models/", "")
-                        if clean_name not in available_models:
-                            available_models.insert(0, clean_name)
-            except Exception:
-                pass
-
-            for model_name in available_models[:5]:
-                for attempt in range(2):
-                    try:
-                        resp = client.models.generate_content(model=model_name, contents=prompt)
-                        if resp and resp.text:
-                            return resp.text
-                    except Exception as e:
-                        if "404" in str(e):
-                            break
-                        time.sleep(2)
+            ai_text, _ = _call_gemini_with_fallback(api_key, prompt)
+            if ai_text:
+                return ai_text
         except Exception:
             pass
 
@@ -142,40 +167,44 @@ def generate_ai_action_plan(app_name, review_text, prob, extracted_feats):
     return "\n".join(actions)
 
 
-def generate_app_level_plan(app_name, risk_rate, avg_prob, top_complaints, api_key):
+def generate_app_level_plan(app_name, risk_rate, avg_prob, top_complaints, api_key=None):
     """توليد خطة استجابة هندسية شاملة للتطبيق ككل بناءً على تحليل جميع مراجعاته"""
-    if not api_key:
+    resolved_key = _get_gemini_api_key(api_key)
+
+    if not resolved_key:
         return (
             f"### 🛠️ خطة الطوارئ المحلية لتطبيق ({app_name}):\n"
+            f"*(ملاحظة: مفتاح `GEMINI_API_KEY` غير مضاف في Secrets الخاص بتطبيق Streamlit Cloud)*\n"
             f"1. **عزل التحديث الأخير:** مراجعة التغييرات البرمجية الأخيرة المرتبطة بأكثر الشكاوى تكراراً.\n"
             f"2. **فحص سجلات الأعطال (Crashlytics):** تتبع الأخطاء الحرجة في الخوادم وتطبيقات العملاء ذات الأولوية.\n"
             f"3. **إصدار تحديث عاجل (Hotfix):** معالجة الثغرات المكتشفة وإبلاغ المستخدمين المتضررين."
         )
 
+    last_error = ""
     try:
-        from google import genai
-        client = genai.Client(api_key=api_key)
         complaints_text = "\n- ".join(top_complaints[:5]) if top_complaints else "لا توجد نصوص شكاوى مفصلة"
         prompt = f"""
-        أنت مهندس موثوقية أنظمة (SRE) ومدير منتج خبير.
-        قم بتحليل الحالة الصحية الشاملة لتطبيق الموبايل التالي بناءً على مخرجات نموذج تعلم الآلة:
-        - اسم التطبيق: {app_name}
-        - نسبة المراجعات الحرجة في التطبيق: {risk_rate:.1f}%
-        - متوسط احتمالية الخطورة للتطبيق: {avg_prob:.1f}%
-        - عينة من أخطر شكاوى المستخدمين المكتشفة:
-        - {complaints_text}
+أنت مهندس موثوقية أنظمة (SRE) ومدير منتج خبير.
+قم بتحليل الحالة الصحية الشاملة لتطبيق الموبايل التالي بناءً على مخرجات نموذج تعلم الآلة:
+- اسم التطبيق: {app_name}
+- نسبة المراجعات الحرجة في التطبيق: {risk_rate:.1f}%
+- متوسط احتمالية الخطورة للتطبيق: {avg_prob:.1f}%
+- عينة من أخطر شكاوى المستخدمين المكتشفة:
+- {complaints_text}
 
-        المطلوب: قدّم تشخيصاً تنفيذياً موجزاً وخطة استجابة هندسية عاجلة من 3 خطوات عملية محددة لمعالجة مشاكل هذا التطبيق، باللغة العربية وبنقاط واضحة ومباشرة.
-        """
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-        )
-        return response.text
-    except Exception:
-        return (
-            f"### 🛠️ خطة الاستجابة الهندسية لتطبيق ({app_name}):\n"
-            f"1. **تحليل السبب الجذري (RCA):** فحص الأخطاء المرتبطة بالشكاوى الأعلى خطورة.\n"
-            f"2. **اختبار الأداء والاستقرار:** التحقق من استهلاك الذاكرة واستجابة الخوادم.\n"
-            f"3. **نشر إصلاح سريع (Hotfix):** معالجة الأعطال الحرجة لوقف تراجع تقييم التطبيق."
-        )
+المطلوب: قدّم تشخيصاً تنفيذياً موجزاً يذكر المشاكل الفعلية التي اشتكى منها المستخدمون، ثم خطة استجابة هندسية عاجلة من 3 خطوات عملية محددة لمعالجة مشاكل هذا التطبيق، باللغة العربية وبنقاط واضحة ومباشرة.
+"""
+        ai_text, err = _call_gemini_with_fallback(resolved_key, prompt)
+        if ai_text:
+            return ai_text
+        last_error = err or "فشل توليد الرد"
+    except Exception as e:
+        last_error = str(e)
+
+    return (
+        f"### 🛠️ خطة الاستجابة الهندسية لتطبيق ({app_name}):\n"
+        f"1. **تحليل السبب الجذري (RCA):** فحص الأخطاء المرتبطة بالشكاوى الأعلى خطورة.\n"
+        f"2. **اختبار الأداء والاستقرار:** التحقق من استهلاك الذاكرة واستجابة الخوادم.\n"
+        f"3. **نشر إصلاح سريع (Hotfix):** معالجة الأعطال الحرجة لوقف تراجع تقييم التطبيق.\n\n"
+        f"*(تعذر الاتصال بـ Gemini API — السبب التقني: `{last_error}`)*"
+    )
