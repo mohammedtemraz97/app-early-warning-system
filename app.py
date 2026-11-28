@@ -1,7 +1,7 @@
 import streamlit as st
 from scraper_features import search_google_play, fetch_and_process_reviews
 import plotly.express as px
-from ml_engine import train_and_evaluate_models, predict_single_review, generate_ai_action_plan
+from ml_engine import train_and_evaluate_models, predict_single_review, generate_ai_action_plan, generate_app_level_plan
 
 # إعدادات الصفحة
 st.set_page_config(page_title="نظام الإنذار المبكر للتطبيقات", page_icon="🚨", layout="wide")
@@ -218,35 +218,58 @@ if st.session_state.df_reviews is not None:
             st.plotly_chart(fig_imp, use_container_width=True)
 
 
-    #محاكي التنبؤ الذكي
-    st.subheader("🔮 محاكي الإنذار المبكر الحي (اختبر أي تعليق جديد)")
-    with st.form("live_warning_from"):
-        f_col1, f_col2, f_col3 = st.columns([3,1,1])
-        with f_col1:
-            test_review = st.text_area(
-                "نص مراجعة المستخدم الافتراضية:",
-                    value="التطبيق يعلق ويفصل فجأة بعد التحديث الأخير!! مشكلة كبيرة في تسجيل الدخول",
-                    height=100
-            )
-        with f_col2:
-            test_thumbs = st.number_input("عدد الإعجابات (👍):", min_value=0, max_value=500, value=12)
-        with f_col3:
-            test_hour = st.slider("ساعة النشر (0-23):", min_value=0, max_value=23, value=21)
+    # التقييم الشامل ومؤشر الإنذار المبكر للتطبيقات
+        st.divider()
+        st.subheader("📊 التقييم الشامل ومؤشر الإنذار المبكر للتطبيقات")
 
-        predict_btn = st.form_submit_button("🚨 تحليل والتنبؤ بالخطورة", type="primary", use_container_width=True)
+        model = ml_results["best_model"]
+        feature_cols = ["review_length", "exclamation_count", "thumbs_up", "critical_keywords", "publish_hour"]
 
-    if predict_btn and test_review.strip():
-        pred, prob, feats = predict_single_review(ml_results["best_model"], test_review, test_thumbs, test_hour)
-        res_col1, res_col2 = st.columns(2)
+        # اختيار التطبيق المراد تقييمه من التطبيقات المتاحة في البيانات المسحوبة
+        available_apps = df["app_name"].unique().tolist()
+        selected_app = st.selectbox("اختر التطبيق لإجراء التقييم الشامل لمستوى الخطورة:", available_apps)
 
-        with res_col1:
-            if pred == 1:
-                st.error(f"🚨 **إنذار مبكر: شكوى حرجة محتملة!** (نسبة الخطورة: {prob:.1%})")
+        if st.button("تقييم صحة التطبيق وتوليد خطة الاستجابة 🚨", type="primary", use_container_width=True):
+            app_df = df[df["app_name"] == selected_app].copy()
+
+            # التنبؤ باحتمالية الخطورة لكل مراجعة في التطبيق
+            X_app = app_df[feature_cols]
+            probs = model.predict_proba(X_app)[:, 1] * 100
+            preds = model.predict(X_app)
+
+            app_df["risk_prob"] = probs
+            app_df["predicted_critical"] = preds
+
+            # حساب المؤشرات الكلية للتطبيق
+            total_reviews = len(app_df)
+            critical_count = int(preds.sum())
+            risk_rate = (critical_count / total_reviews) * 100 if total_reviews > 0 else 0
+            avg_prob = probs.mean() if total_reviews > 0 else 0
+
+            # عرض بطاقات القياس الرئيسية للتطبيق
+            col1, col2, col3 = st.columns(3)
+            col1.metric("إجمالي المراجعات المحللة", f"{total_reviews} مراجعة")
+            col2.metric("نسبة المراجعات الحرجة", f"{risk_rate:.1f}%", delta=f"{critical_count} شكوى حرجة", delta_color="inverse")
+            col3.metric("مؤشر خطورة التطبيق العام", f"{avg_prob:.1f}%")
+
+            # تحديد مستوى الإنذار العام للتطبيق
+            if risk_rate >= 30 or avg_prob >= 50:
+                st.error(f"🚨 إنذار أحمر: تطبيق ({selected_app}) يواجه موجة أعطال حرجة مرتفعة تتطلب تدخلاً هندسياً فورياً!")
+            elif risk_rate >= 15 or avg_prob >= 30:
+                st.warning(f"⚠️ تنبيه متوسط: تطبيق ({selected_app}) يُظهر مؤشرات عدم استقرار تستدعي المراقبة.")
             else:
-                st.success(f"✅ **مراجعة طبيعية / غير حرجة** (نسبة الخطورة: {prob:.1%})")
-            st.caption(f"الميزات المستخرجة آلياً: الطول={feats['review_length']} | كلمات الأعطال={feats['critical_keywords']} | علامات التعجب={feats['exclamation_count']}")
+                st.success(f"✅ وضع مستقر: تطبيق ({selected_app}) يعمل بكفاءة ومستوى الأعطال الحرجة ضمن الحدود الآمنة.")
 
-        with res_col2:
-            with st.spinner("🤖 جاري تحليل المشكلة وتوليد خطة الاستجابة عبر Gemini..."):
-                advice = generate_ai_action_plan(st.session_state.primary_app, test_review, prob, feats)
-            st.info(f"💡 **خطة الاستجابة المقترحة (AI Advisor):**\n\n{advice}")
+            # استخراج أخطر 5 شكاوى في هذا التطبيق
+            top_risky_df = app_df.sort_values(by="risk_prob", ascending=False).head(5)
+            top_complaints = top_risky_df["content"].dropna().tolist()
+
+            with st.expander("🔍 عرض أخطر 5 مراجعات أثّرت على تقييم التطبيق", expanded=True):
+                for idx, row in top_risky_df.iterrows():
+                    st.markdown(f"- **[خطورة {row['risk_prob']:.1f}% | 👍 {row['thumbs_up']}]**: {row['content']}")
+
+            # توليد خطة الاستجابة الهندسية للتطبيق ككل عبر Gemini
+            with st.spinner(f"جاري تحليل مشاكل تطبيق ({selected_app}) وتوليد خطة الإنقاذ عبر Gemini..."):
+                api_key = st.secrets.get("GEMINI_API_KEY", "")
+                plan = generate_app_level_plan(selected_app, risk_rate, avg_prob, top_complaints, api_key)
+                st.info(plan)
