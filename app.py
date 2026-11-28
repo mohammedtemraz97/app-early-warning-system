@@ -93,9 +93,14 @@ if st.session_state.search_results:
     with col2:
         competitor_options = [app for app in available_apps if app != primary_choice]
         competitor_choices = st.multiselect(
-            "⚔️ التطبيقات المنافسة (اختر من 2 إلى 4):",
+            "⚔️ التطبيقات المنافسة من نتائج البحث:",
             options=competitor_options,
             max_selections=4
+        )
+        # حقل جديد لكتابة أسماء أو روابط منافسين غير ظاهرين في القائمة
+        extra_competitors_text = st.text_input(
+            "✍️ أو اكتب أسماء/روابط منافسين إضافيين (افصل بينهم بفاصلة):",
+            placeholder="مثال: PalPay, Reflect, https://play.google.com/store/apps/details?id=..."
         )
 
     with col3:
@@ -103,17 +108,37 @@ if st.session_state.search_results:
 
     st.write("")
     if st.button("🚀 سحب المراجعات الحية وتجهيز البيانات", type="primary", use_container_width=True):
-        if len(competitor_choices) < 2:
-            st.warning("⚠️ يرجى اختيار تطبيقين منافسين على الأقل للمقارنة.")
+        # دمج المنافسين المختارين من القائمة مع المنافسين المكتوبين يدوياً
+        final_competitor_labels = list(competitor_choices)
+
+        if extra_competitors_text.strip():
+            raw_items = [item.strip() for item in extra_competitors_text.split(",") if item.strip()]
+            with st.spinner("جاري البحث عن المنافسين المكتوبين يدوياً..."):
+                for item in raw_items:
+                    resolved = resolve_app_input(item)
+                    if resolved:
+                        app_obj = {"title": resolved["title"], "appId": resolved["app_id"]}
+                        label = f"{app_obj['title']} ({app_obj['appId']})"
+                        st.session_state.search_results[label] = app_obj
+                        if label != primary_choice and label not in final_competitor_labels:
+                            final_competitor_labels.append(label)
+                    else:
+                        st.warning(f"⚠️ لم يتم العثور على التطبيق المنافس: {item}")
+
+        if len(final_competitor_labels) < 2:
+            st.warning("⚠️ يرجى اختيار أو كتابة تطبيقين منافسين على الأقل للمقارنة (بحد أقصى 4).")
         else:
-            selected_apps = [(primary_choice, "التطبيق الأساسي")] + [(comp, "منافس") for comp in competitor_choices]
+            # الاكتفاء بأول 4 منافسين كحد أقصى
+            final_competitor_labels = final_competitor_labels[:4]
+            selected_apps = [(primary_choice, "التطبيق الأساسي")] + [(comp, "منافس") for comp in final_competitor_labels]
+            
             with st.spinner("جاري سحب المراجعات الحية من Google Play وهندسة الميزات..."):
                 try:
                     df_engineered = fetch_and_process_reviews(selected_apps, st.session_state.search_results, reviews_count)
                     if df_engineered is not None:
                         st.session_state.df_reviews = df_engineered
                         st.session_state.primary_app = st.session_state.search_results[primary_choice]["title"]
-                        st.session_state.competitor_apps = [st.session_state.search_results[c]["title"] for c in competitor_choices]
+                        st.session_state.competitor_apps = [st.session_state.search_results[c]["title"] for c in final_competitor_labels]
                         st.session_state.current_page = 1
                         st.success(f"✅ تم سحب وهندسة {len(df_engineered)} مراجعة بنجاح!")
                     else:
