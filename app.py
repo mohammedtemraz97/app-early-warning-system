@@ -53,6 +53,7 @@ with col_reset:
         st.session_state.df_reviews = None
         st.session_state.primary_app = None
         st.session_state.competitor_apps = []
+        st.session_state.selected_competitors_list = []
         st.session_state.current_page = 1
         if "search_input_box" in st.session_state:
             st.session_state.search_input_box = ""
@@ -62,11 +63,15 @@ if search_clicked and search_query.strip():
     query_text = search_query.strip()
     with st.spinner("جاري البحث وجلب بيانات التطبيق من المتجر..."):
         try:
-            # التحقق إذا كان المدخل رابط Google Play أو Package ID مباشر (مثل com.whatsapp)
+            # التحقق إذا كان المدخل رابط Google Play أو Package ID مباشر
             if "play.google.com" in query_text or ("." in query_text and " " not in query_text):
                 resolved = resolve_app_input(query_text)
                 if resolved:
-                    app_obj = {"title": resolved["title"], "appId": resolved["app_id"]}
+                    app_obj = {
+                        "title": resolved["title"],
+                        "appId": resolved["app_id"],
+                        "icon": resolved.get("icon", "")
+                    }
                     label = f"{app_obj['title']} ({app_obj['appId']})"
                     st.session_state.search_results[label] = app_obj
                     st.success(f"✅ تمت إضافة التطبيق بنجاح: **{label}**")
@@ -87,7 +92,7 @@ if search_clicked and search_query.strip():
 
 if st.session_state.search_results:
     available_apps = list(st.session_state.search_results.keys())
-    col1, col2, col3 = st.columns([2, 2, 1])
+    col1, col2, col3 = st.columns([2, 2.5, 1])
 
     with col1:
         primary_choice = st.selectbox("🎯 التطبيق الأساسي (تطبيق شركتك):", options=available_apps)
@@ -95,6 +100,18 @@ if st.session_state.search_results:
         st.session_state.selected_competitors_list = [
             c for c in st.session_state.selected_competitors_list if c != primary_choice and c in available_apps
         ]
+        # عرض بطاقة التطبيق الأساسي مع أيقونته واسمه الكامل
+        prim_info = st.session_state.search_results.get(primary_choice, {})
+        with st.container(border=True):
+            p_img, p_txt = st.columns([1, 4])
+            with p_img:
+                if prim_info.get("icon"):
+                    st.image(prim_info["icon"], width=42)
+                else:
+                    st.markdown("🎯")
+            with p_txt:
+                st.markdown(f"**{prim_info.get('title', primary_choice)}**")
+                st.caption(f"`{prim_info.get('appId', '')}`")
 
     with col2:
         competitor_options = [app for app in available_apps if app != primary_choice]
@@ -104,6 +121,32 @@ if st.session_state.search_results:
             key="selected_competitors_list",
             max_selections=4
         )
+
+        # عرض بطاقات واضحة بأسماء وأيقونات جميع المنافسين المختارين
+        if st.session_state.selected_competitors_list:
+            st.caption("📋 قائمة المنافسين المحددين حالياً:")
+            grid_cols = st.columns(2)
+            for idx, comp_label in enumerate(st.session_state.selected_competitors_list):
+                app_info = st.session_state.search_results.get(comp_label, {})
+                icon_url = app_info.get("icon", "")
+                app_title = app_info.get("title", comp_label)
+                app_pkg = app_info.get("appId", "")
+
+                with grid_cols[idx % 2]:
+                    with st.container(border=True):
+                        c_img, c_txt, c_del = st.columns([1.2, 4, 1])
+                        with c_img:
+                            if icon_url:
+                                st.image(icon_url, width=38)
+                            else:
+                                st.markdown("📱")
+                        with c_txt:
+                            st.markdown(f"**{app_title}**")
+                            st.caption(f"`{app_pkg}`")
+                        with c_del:
+                            if st.button("✖", key=f"del_comp_{idx}", help="إزالة التطبيق"):
+                                st.session_state.selected_competitors_list.remove(comp_label)
+                                st.rerun()
 
         # مربع بحث فوري لاقتراح المنافسين وإضافتهم للأعلى
         comp_live_query = st.text_input(
@@ -115,14 +158,13 @@ if st.session_state.search_results:
         if comp_live_query.strip():
             suggestions = search_google_play(comp_live_query.strip())
             if suggestions:
-                sug_map = {f"{s['title']} ({s['appId']})": s for s in suggestions}
+                sug_map = {f"{s['title']} ({s['appId']})": s for s in suggestions if s.get("appId")}
                 picked_suggestion = st.selectbox(
                     "👇 اختر التطبيق المطلوب من الاقتراحات لإضافته للمربع أعلاه:",
                     options=["-- اختر تطبيقاً من القائمة --"] + list(sug_map.keys()),
                     key="comp_suggestion_dropdown"
                 )
                 if picked_suggestion != "-- اختر تطبيقاً من القائمة --":
-                    # حفظ التطبيق في نتائج الجلسة وإضافته تلقائياً لمربع المنافسين بالأعلى
                     st.session_state.search_results[picked_suggestion] = sug_map[picked_suggestion]
                     if picked_suggestion != primary_choice and picked_suggestion not in st.session_state.selected_competitors_list:
                         if len(st.session_state.selected_competitors_list) < 4:
@@ -153,7 +195,7 @@ if st.session_state.search_results:
                         st.error("لم يتم العثور على مراجعات كافية للتطبيقات المختارة.")
                 except Exception as e:
                     st.error(f"حدث خطأ أثناء سحب المراجعات: {e}")
-                    
+
 # ==========================================
 # المرحلة 2: معاينة البيانات المهندسة
 # ==========================================
