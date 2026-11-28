@@ -57,6 +57,8 @@ with col_reset:
         st.session_state.current_page = 1
         if "search_input_box" in st.session_state:
             st.session_state.search_input_box = ""
+        if "comp_live_search_box" in st.session_state:
+            st.session_state.comp_live_search_box = ""
         st.rerun()
 
 if search_clicked and search_query.strip():
@@ -148,15 +150,24 @@ if st.session_state.search_results:
                                 st.session_state.selected_competitors_list.remove(comp_label)
                                 st.rerun()
 
-        # مربع بحث فوري لاقتراح المنافسين وإضافتهم للأعلى
+        # مربع بحث فوري لاقتراح المنافسين (بالاسم أو رابط المتجر) وإضافتهم للأعلى
         comp_live_query = st.text_input(
-            "🔎 اكتب بداية اسم التطبيق المنافس واضغط Enter لعرض الاقتراحات:",
-            placeholder="مثال: pal pay...",
+            "🔎 اكتب بداية اسم التطبيق المنافس أو الصق رابطه واضغط Enter:",
+            placeholder="مثال: PalPay أو https://play.google.com/store/apps/details?id=...",
             key="comp_live_search_box"
         )
 
         if comp_live_query.strip():
-            suggestions = search_google_play(comp_live_query.strip())
+            query_c = comp_live_query.strip()
+            if "play.google.com" in query_c or ("." in query_c and " " not in query_c):
+                resolved_c = resolve_app_input(query_c)
+                suggestions = (
+                    [{"title": resolved_c["title"], "appId": resolved_c["app_id"], "icon": resolved_c.get("icon", "")}]
+                    if resolved_c else []
+                )
+            else:
+                suggestions = search_google_play(query_c)
+
             if suggestions:
                 sug_map = {f"{s['title']} ({s['appId']})": s for s in suggestions if s.get("appId")}
                 picked_suggestion = st.selectbox(
@@ -172,6 +183,8 @@ if st.session_state.search_results:
                             st.rerun()
                         else:
                             st.warning("⚠️ وصلت للحد الأقصى (4 تطبيقات منافسة).")
+            else:
+                st.info("💡 لم تظهر اقتراحات لهذا الاسم، جرّب كتابته بالإنجليزية (مثل PalPay) أو الصق رابط التطبيق من Google Play.")
 
     with col3:
         reviews_count = st.slider("📊 عدد المراجعات:", min_value=50, max_value=300, value=150, step=50)
@@ -190,7 +203,14 @@ if st.session_state.search_results:
                         st.session_state.primary_app = st.session_state.search_results[primary_choice]["title"]
                         st.session_state.competitor_apps = [st.session_state.search_results[c]["title"] for c in competitor_choices]
                         st.session_state.current_page = 1
+                        
+                        fetched_apps = set(df_engineered["app_name"].unique())
+                        expected_apps = {st.session_state.search_results[lbl]["title"] for lbl, _ in selected_apps}
+                        missing_apps = expected_apps - fetched_apps
+                        
                         st.success(f"✅ تم سحب وهندسة {len(df_engineered)} مراجعة بنجاح!")
+                        if missing_apps:
+                            st.warning(f"⚠️ ملاحظة: التطبيقات التالية لم تتوفر لها مراجعات عامة على المتجر لذا لم تُدرج: {', '.join(missing_apps)}")
                     else:
                         st.error("لم يتم العثور على مراجعات كافية للتطبيقات المختارة.")
                 except Exception as e:

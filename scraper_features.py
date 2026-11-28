@@ -9,11 +9,32 @@ CRITICAL_WORDS = [
 ]
 
 def search_google_play(query, lang="ar", country="sa", n_hits=10):
-    """البحث عن التطبيقات في متجر Google Play مع استبعاد النتائج التي تفتقد لـ appId وجلب الأيقونات"""
-    results = search(query, lang=lang, country=country, n_hits=n_hits)
+    """البحث عن التطبيقات في متجر Google Play مع معالجة أخطاء تغير هيكل المتجر وجلب الأيقونات"""
+    results = []
+    
+    # 1. محاولة البحث بالإعدادات المطلوبة (عربي / السعودية)
+    try:
+        res = search(query, lang=lang, country=country, n_hits=n_hits)
+        if isinstance(res, list):
+            results.extend(res)
+    except Exception:
+        pass
+
+    # 2. إذا فشل البحث الأول أو لم يُرجع نتائج، نجرب البحث باللغة الإنجليزية (us) كخطة بديلة تلقائية
+    if not results:
+        try:
+            res_en = search(query, lang="en", country="us", n_hits=n_hits)
+            if isinstance(res_en, list):
+                results.extend(res_en)
+        except Exception:
+            pass
+
     valid_apps = []
+    seen_ids = set()
     
     for item in results:
+        if not isinstance(item, dict):
+            continue
         app_id = item.get("appId")
         icon_url = item.get("icon", "")
         title = item.get("title", "")
@@ -22,14 +43,15 @@ def search_google_play(query, lang="ar", country="sa", n_hits=10):
         if not app_id and title:
             try:
                 en_res = search(title, lang="en", country="us", n_hits=1)
-                if en_res:
+                if isinstance(en_res, list) and en_res and isinstance(en_res[0], dict):
                     app_id = en_res[0].get("appId")
                     if not icon_url:
                         icon_url = en_res[0].get("icon", "")
             except Exception:
                 pass
 
-        if app_id:
+        if app_id and app_id not in seen_ids:
+            seen_ids.add(app_id)
             valid_apps.append({
                 "title": title if title else app_id,
                 "appId": app_id,
