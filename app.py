@@ -18,6 +18,8 @@ if "competitor_apps" not in st.session_state:
     st.session_state.competitor_apps = []
 if "current_page" not in st.session_state:
     st.session_state.current_page = 1
+if "selected_competitors_list" not in st.session_state:
+    st.session_state.selected_competitors_list = []
 
 # العنوان الرئيس للتطبيق
 st.title("🚨 نظام الإنذار المبكر لتطبيقات الموبايل وتحليل المنافسين")
@@ -89,63 +91,69 @@ if st.session_state.search_results:
 
     with col1:
         primary_choice = st.selectbox("🎯 التطبيق الأساسي (تطبيق شركتك):", options=available_apps)
+        # إزالة التطبيق الأساسي من قائمة المنافسين المختارين إذا كان موجوداً
+        st.session_state.selected_competitors_list = [
+            c for c in st.session_state.selected_competitors_list if c != primary_choice and c in available_apps
+        ]
 
     with col2:
         competitor_options = [app for app in available_apps if app != primary_choice]
         competitor_choices = st.multiselect(
-            "⚔️ التطبيقات المنافسة من نتائج البحث:",
+            "⚔️ التطبيقات المنافسة المختارة (من 2 إلى 4):",
             options=competitor_options,
+            key="selected_competitors_list",
             max_selections=4
         )
-        # حقل جديد لكتابة أسماء أو روابط منافسين غير ظاهرين في القائمة
-        extra_competitors_text = st.text_input(
-            "✍️ أو اكتب أسماء/روابط منافسين إضافيين (افصل بينهم بفاصلة):",
-            placeholder="مثال: PalPay, Reflect, https://play.google.com/store/apps/details?id=..."
+
+        # مربع بحث فوري لاقتراح المنافسين وإضافتهم للأعلى
+        comp_live_query = st.text_input(
+            "🔎 اكتب بداية اسم التطبيق المنافس واضغط Enter لعرض الاقتراحات:",
+            placeholder="مثال: pal pay...",
+            key="comp_live_search_box"
         )
+
+        if comp_live_query.strip():
+            suggestions = search_google_play(comp_live_query.strip())
+            if suggestions:
+                sug_map = {f"{s['title']} ({s['appId']})": s for s in suggestions}
+                picked_suggestion = st.selectbox(
+                    "👇 اختر التطبيق المطلوب من الاقتراحات لإضافته للمربع أعلاه:",
+                    options=["-- اختر تطبيقاً من القائمة --"] + list(sug_map.keys()),
+                    key="comp_suggestion_dropdown"
+                )
+                if picked_suggestion != "-- اختر تطبيقاً من القائمة --":
+                    # حفظ التطبيق في نتائج الجلسة وإضافته تلقائياً لمربع المنافسين بالأعلى
+                    st.session_state.search_results[picked_suggestion] = sug_map[picked_suggestion]
+                    if picked_suggestion != primary_choice and picked_suggestion not in st.session_state.selected_competitors_list:
+                        if len(st.session_state.selected_competitors_list) < 4:
+                            st.session_state.selected_competitors_list.append(picked_suggestion)
+                            st.rerun()
+                        else:
+                            st.warning("⚠️ وصلت للحد الأقصى (4 تطبيقات منافسة).")
 
     with col3:
         reviews_count = st.slider("📊 عدد المراجعات:", min_value=50, max_value=300, value=150, step=50)
 
     st.write("")
     if st.button("🚀 سحب المراجعات الحية وتجهيز البيانات", type="primary", use_container_width=True):
-        # دمج المنافسين المختارين من القائمة مع المنافسين المكتوبين يدوياً
-        final_competitor_labels = list(competitor_choices)
-
-        if extra_competitors_text.strip():
-            raw_items = [item.strip() for item in extra_competitors_text.split(",") if item.strip()]
-            with st.spinner("جاري البحث عن المنافسين المكتوبين يدوياً..."):
-                for item in raw_items:
-                    resolved = resolve_app_input(item)
-                    if resolved:
-                        app_obj = {"title": resolved["title"], "appId": resolved["app_id"]}
-                        label = f"{app_obj['title']} ({app_obj['appId']})"
-                        st.session_state.search_results[label] = app_obj
-                        if label != primary_choice and label not in final_competitor_labels:
-                            final_competitor_labels.append(label)
-                    else:
-                        st.warning(f"⚠️ لم يتم العثور على التطبيق المنافس: {item}")
-
-        if len(final_competitor_labels) < 2:
-            st.warning("⚠️ يرجى اختيار أو كتابة تطبيقين منافسين على الأقل للمقارنة (بحد أقصى 4).")
+        if len(competitor_choices) < 2:
+            st.warning("⚠️ يرجى اختيار تطبيقين منافسين على الأقل للمقارنة.")
         else:
-            # الاكتفاء بأول 4 منافسين كحد أقصى
-            final_competitor_labels = final_competitor_labels[:4]
-            selected_apps = [(primary_choice, "التطبيق الأساسي")] + [(comp, "منافس") for comp in final_competitor_labels]
-            
+            selected_apps = [(primary_choice, "التطبيق الأساسي")] + [(comp, "منافس") for comp in competitor_choices]
             with st.spinner("جاري سحب المراجعات الحية من Google Play وهندسة الميزات..."):
                 try:
                     df_engineered = fetch_and_process_reviews(selected_apps, st.session_state.search_results, reviews_count)
                     if df_engineered is not None:
                         st.session_state.df_reviews = df_engineered
                         st.session_state.primary_app = st.session_state.search_results[primary_choice]["title"]
-                        st.session_state.competitor_apps = [st.session_state.search_results[c]["title"] for c in final_competitor_labels]
+                        st.session_state.competitor_apps = [st.session_state.search_results[c]["title"] for c in competitor_choices]
                         st.session_state.current_page = 1
                         st.success(f"✅ تم سحب وهندسة {len(df_engineered)} مراجعة بنجاح!")
                     else:
                         st.error("لم يتم العثور على مراجعات كافية للتطبيقات المختارة.")
                 except Exception as e:
                     st.error(f"حدث خطأ أثناء سحب المراجعات: {e}")
-
+                    
 # ==========================================
 # المرحلة 2: معاينة البيانات المهندسة
 # ==========================================
