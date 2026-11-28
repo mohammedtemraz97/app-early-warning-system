@@ -1,7 +1,7 @@
 import streamlit as st
-from scraper_features import search_google_play, fetch_and_process_reviews
+from scraper_features import search_google_play, fetch_and_process_reviews, resolve_app_input
 import plotly.express as px
-from ml_engine import train_and_evaluate_models, predict_single_review, generate_ai_action_plan, generate_app_level_plan
+from ml_engine import train_and_evaluate_models, generate_app_level_plan
 
 # إعدادات الصفحة
 st.set_page_config(page_title="نظام الإنذار المبكر للتطبيقات", page_icon="🚨", layout="wide")
@@ -32,16 +32,16 @@ col_search, col_btn, col_reset = st.columns([3.5, 1, 0.8])
 
 with col_search:
     search_query = st.text_input(
-        "ابحث عن اسم التطبيق في Google Play (مثال: Talabat, Careem, Noon):",
-        placeholder="اكتب اسم التطبيق هنا...",
+        "ابحث عن اسم التطبيق في Google Play أو الصق رابطه مباشرة:",
+        placeholder="مثال: Talabat أو https://play.google.com/store/apps/details?id=...",
         label_visibility="visible",
-        key= "search_input_box"
+        key="search_input_box"
     )
 
 with col_btn:
     st.write("")
     st.write("")
-    search_clicked = st.button("🔍 بحث في المتجر", use_container_width=True)
+    search_clicked = st.button("🔍 بحث / إضافة", use_container_width=True)
 
 with col_reset:
     st.write("")
@@ -57,16 +57,29 @@ with col_reset:
         st.rerun()
 
 if search_clicked and search_query.strip():
-    with st.spinner("جاري البحث في المتجر..."):
+    query_text = search_query.strip()
+    with st.spinner("جاري البحث وجلب بيانات التطبيق من المتجر..."):
         try:
-            hits = search_google_play(search_query.strip())
-            if hits:
-                for app in hits:
-                    label = f"{app['title']} ({app['appId']})"
-                    st.session_state.search_results[label] = app
-                st.success(f"تم العثور على {len(hits)} تطبيقات! يمكنك البحث عن كلمات أخرى لإضافة المزيد.")
+            # التحقق إذا كان المدخل رابط Google Play أو Package ID مباشر (مثل com.whatsapp)
+            if "play.google.com" in query_text or ("." in query_text and " " not in query_text):
+                resolved = resolve_app_input(query_text)
+                if resolved:
+                    app_obj = {"title": resolved["title"], "appId": resolved["app_id"]}
+                    label = f"{app_obj['title']} ({app_obj['appId']})"
+                    st.session_state.search_results[label] = app_obj
+                    st.success(f"✅ تمت إضافة التطبيق بنجاح: **{label}**")
+                else:
+                    st.warning("⚠️ تعذر العثور على التطبيق من الرابط المدخل، تأكد من صحة الرابط.")
             else:
-                st.warning("لم يتم العثور على نتائج مطابقة.")
+                # البحث بالاسم في متجر Google Play
+                hits = search_google_play(query_text)
+                if hits:
+                    for app in hits:
+                        label = f"{app['title']} ({app['appId']})"
+                        st.session_state.search_results[label] = app
+                    st.success(f"تم العثور على {len(hits)} تطبيقات! يمكنك البحث عن كلمات أو روابط أخرى لإضافة المزيد.")
+                else:
+                    st.warning("لم يتم العثور على نتائج مطابقة.")
         except Exception as e:
             st.error(f"حدث خطأ أثناء البحث: {e}")
 
@@ -86,7 +99,7 @@ if st.session_state.search_results:
         )
 
     with col3:
-        reviews_count = st.slider("📊 عدد المراجعات:", min_value=300, max_value=50, value=150, step=50)
+        reviews_count = st.slider("📊 عدد المراجعات:", min_value=50, max_value=300, value=150, step=50)
 
     st.write("")
     if st.button("🚀 سحب المراجعات الحية وتجهيز البيانات", type="primary", use_container_width=True):
@@ -185,11 +198,10 @@ if st.session_state.df_reviews is not None:
     )
 
     # ==========================================
-    # المرحلة 4: التعلم الآلي ومحاكي الإنذار المبكر
+    # المرحلة 4: التعلم الآلي والتقييم الشامل للتطبيقات
     # ==========================================
-
     st.divider()
-    st.header("4️⃣ محرك التعلم الآلي ومحاكي التنبؤ بالأعطال الحرجة")
+    st.header("4️⃣ محرك التعلم الآلي والتقييم الشامل للتطبيقات")
 
     ml_results = train_and_evaluate_models(df)
     if ml_results is None:
@@ -199,7 +211,7 @@ if st.session_state.df_reviews is not None:
 
         with col_m1:
             st.subheader("📊 مقارنة أداء النماذج (Evaluation)")
-            st.dataframe(ml_results["metrics_df"], use_container_width= True, hide_index= True)
+            st.dataframe(ml_results["metrics_df"], use_container_width=True, hide_index=True)
             st.success(f"🏆 النموذج المعتمد للتنبؤ الحي: **{ml_results['best_name']}** (تم حفظه في `models/warning_model.pkl`)")
 
         with col_m2:
@@ -217,8 +229,7 @@ if st.session_state.df_reviews is not None:
             fig_imp.update_layout(height=280, margin=dict(l=0, r=20, t=10, b=10), showlegend=False, coloraxis_showscale=False)
             st.plotly_chart(fig_imp, use_container_width=True)
 
-
-    # التقييم الشامل ومؤشر الإنذار المبكر للتطبيقات
+        # التقييم الشامل ومؤشر الإنذار المبكر للتطبيقات
         st.divider()
         st.subheader("📊 التقييم الشامل ومؤشر الإنذار المبكر للتطبيقات")
 
@@ -226,8 +237,8 @@ if st.session_state.df_reviews is not None:
         feature_cols = ["review_length", "exclamation_count", "thumbs_up", "critical_keywords", "publish_hour"]
 
         # اختيار التطبيق المراد تقييمه من التطبيقات المتاحة في البيانات المسحوبة
-        available_apps = df["app_name"].unique().tolist()
-        selected_app = st.selectbox("اختر التطبيق لإجراء التقييم الشامل لمستوى الخطورة:", available_apps)
+        available_apps_eval = df["app_name"].unique().tolist()
+        selected_app = st.selectbox("اختر التطبيق لإجراء التقييم الشامل لمستوى الخطورة:", available_apps_eval)
 
         if st.button("تقييم صحة التطبيق وتوليد خطة الاستجابة 🚨", type="primary", use_container_width=True):
             app_df = df[df["app_name"] == selected_app].copy()

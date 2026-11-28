@@ -79,3 +79,40 @@ def fetch_and_process_reviews(selected_apps, search_results_dict, reviews_count)
 
     df_raw = pd.DataFrame(all_reviews_list)
     return engineer_features(df_raw)
+
+def resolve_app_input(user_input):
+    """
+    تحويل مدخل المستخدم (رابط Google Play، أو Package ID، أو اسم تطبيق نصي)
+    إلى قاموس يحتوي على (app_id, title)
+    """
+    text = user_input.strip()
+    if not text:
+        return None
+
+    # 1. التحقق إذا كان المدخل رابط Google Play يحتوي على id=...
+    url_match = re.search(r"id=([a-zA-Z0-9._-]+)", text)
+    if url_match:
+        package_id = url_match.group(1)
+        try:
+            info = gp_app(package_id, lang="ar", country="sa")
+            return {"app_id": package_id, "title": info.get("title", package_id)}
+        except Exception:
+            return {"app_id": package_id, "title": package_id}
+
+    # 2. التحقق إذا كان المدخل Package ID مباشر (مثل com.whatsapp)
+    if re.match(r"^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$", text):
+        try:
+            info = gp_app(text, lang="ar", country="sa")
+            return {"app_id": text, "title": info.get("title", text)}
+        except Exception:
+            return {"app_id": text, "title": text}
+
+    # 3. إذا كان اسماً نصياً عادياً (مثل: طلبات أو Careem)، نبحث عنه في المتجر ونأخذ أول نتيجة
+    try:
+        results = search(text, n_hits=1, lang="ar", country="sa")
+        if results:
+            return {"app_id": results[0]["appId"], "title": results[0]["title"]}
+    except Exception:
+        pass
+
+    return None
